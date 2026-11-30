@@ -101,7 +101,7 @@ func acquire(ctx context.Context, slots chan struct{}) error {
 // Reserve persists it while both provider slots are held, just before sending.
 type GradeAttempt struct {
 	Number   int
-	Deadline int64 // Unix milliseconds, zero before the first dispatch
+	Deadline int64 // Unix milliseconds, zero when a deadline must be computed
 	Reserve  func(context.Context, time.Time) error
 }
 
@@ -132,27 +132,31 @@ func FailureCode(err error) string {
 // complete повторяет только временные ошибки, освобождая слоты на время задержки.
 // Общий бюджет ограничивает также очередь и чрезмерно большой Retry-After.
 func (c *Client) complete(ctx context.Context, request openai.ChatCompletionRequest, op string, sessionID, threadID int64, job *GradeAttempt) (*GradeResult, string, error) {
-	budget := c.settings.timeout*time.Duration(c.settings.maxRetries+1) + maxBackoff*time.Duration(c.settings.maxRetries)
-	deadline := time.Now().Add(budget)
 	first := 0
+	var deadline time.Time
 	var reserve func(context.Context) error
 	if job != nil {
 		if job.Reserve == nil || job.Number < 1 {
 			return nil, "", fmt.Errorf("%w: invalid grading attempt", ErrGradeNotReserved)
 		}
 		first = job.Number - 1
+		if first > c.settings.maxRetries {
+			return nil, "", ErrGradeBudgetExhausted
+		}
 		if job.Deadline != 0 {
 			deadline = time.UnixMilli(job.Deadline)
 		}
 		reserve = func(ctx context.Context) error { return job.Reserve(ctx, deadline) }
 	}
+	if deadline.IsZero() {
+		retries := time.Duration(c.settings.maxRetries - first)
+		budget := c.settings.timeout*(retries+1) + maxBackoff*retries
+		deadline = time.Now().Add(budget)
+	}
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
 		return nil, "", fmt.Errorf("LLM %s: %w", op, err)
-	}
-	if first > c.settings.maxRetries {
-		return nil, "", ErrGradeBudgetExhausted
 	}
 	var raw string
 	for attempt := first; ; attempt++ {
