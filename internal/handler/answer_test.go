@@ -75,10 +75,15 @@ type answerEnv struct {
 
 func newAnswerEnv(t *testing.T, maxFollowups int, ev Evaluator) *answerEnv {
 	t.Helper()
+	return newAnswerEnvWithDB(t, maxFollowups, ev, ":memory:")
+}
+
+func newAnswerEnvWithDB(t *testing.T, maxFollowups int, ev Evaluator, dbPath string) *answerEnv {
+	t.Helper()
 	if err := i18n.Init("en"); err != nil {
 		t.Fatalf("i18n.Init: %v", err)
 	}
-	s, err := store.New(":memory:")
+	s, err := store.New(dbPath)
 	if err != nil {
 		t.Fatalf("store.New: %v", err)
 	}

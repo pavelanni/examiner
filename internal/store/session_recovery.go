@@ -13,7 +13,8 @@ func (s *Store) RecoverInterruptedSessions() (int64, error) {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.Exec(`UPDATE evaluation_jobs SET claimed_at=NULL WHERE state='pending' AND `+expiredClaim, int64(EvaluationLease/time.Second)); err != nil {
+	// As with a direct reclaim, discard the interrupted deadline and keep the dispatch count.
+	if _, err := tx.Exec(`UPDATE evaluation_jobs SET claimed_at=NULL,retry_deadline=0 WHERE state='pending' AND `+expiredClaim, int64(EvaluationLease/time.Second)); err != nil {
 		return 0, err
 	}
 	rows, err := tx.Query(`SELECT id FROM exam_sessions WHERE status IN ('submitted','grading')

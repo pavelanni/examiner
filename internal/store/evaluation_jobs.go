@@ -110,7 +110,7 @@ type EvaluationJob struct {
 	ID, SessionID, ThreadID int64
 	Feedback                bool
 	Generation, Attempts    int
-	RetryDeadline           int64 // Unix milliseconds, zero before the first provider dispatch
+	RetryDeadline           int64 // Unix milliseconds, zero before dispatch or after lease loss
 }
 
 // Workers renew long-running calls. A crashed process stops renewing and a new
@@ -127,7 +127,10 @@ func (s *Store) ClaimEvaluation(feedbackOnly bool) (*EvaluationJob, error) {
 	}
 	defer func() { _ = tx.Rollback() }()
 	var job EvaluationJob
-	query := `SELECT j.id,t.session_id,t.id,j.kind='feedback',j.generation+1,j.attempts,j.retry_deadline FROM evaluation_jobs j
+	// A non-NULL claim is eligible only after lease expiry. Reclaim it with
+	// a fresh deadline for the remaining attempts. Scheduled retries retain theirs.
+	query := `SELECT j.id,t.session_id,t.id,j.kind='feedback',j.generation+1,j.attempts,
+		CASE WHEN j.claimed_at IS NULL THEN j.retry_deadline ELSE 0 END FROM evaluation_jobs j
 		JOIN question_threads t ON t.id=j.thread_id JOIN exam_sessions s ON s.id=t.session_id
 		WHERE j.state='pending' AND j.ready_at<=? AND (j.claimed_at IS NULL OR ` + expiredClaim + `)
 		AND ((j.kind='grade' AND s.status IN ('submitted','grading')) OR (j.kind='feedback' AND s.status='in_progress'))`
@@ -142,7 +145,8 @@ func (s *Store) ClaimEvaluation(feedbackOnly bool) (*EvaluationJob, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(`UPDATE evaluation_jobs SET claimed_at=CURRENT_TIMESTAMP,generation=generation+1 WHERE id=?`, job.ID); err != nil {
+	if _, err := tx.Exec(`UPDATE evaluation_jobs SET claimed_at=CURRENT_TIMESTAMP,generation=generation+1,retry_deadline=? WHERE id=?`,
+		job.RetryDeadline, job.ID); err != nil {
 		return nil, err
 	}
 	if !job.Feedback {

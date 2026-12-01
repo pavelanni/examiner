@@ -2,10 +2,12 @@ package handler
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -13,6 +15,8 @@ import (
 
 	"github.com/pavelanni/examiner/internal/llm"
 	"github.com/pavelanni/examiner/internal/model"
+	"github.com/pavelanni/examiner/internal/sqlitedb"
+	"github.com/pavelanni/examiner/internal/store"
 )
 
 // Exercise the real retry policy and dispatcher with a controlled HTTP provider.
@@ -126,6 +130,107 @@ func TestFinalGradingRetriesAndStaffRecovery(t *testing.T) {
 			}
 			if grade, err := env.store.GetGrade(env.sessA); err != nil || grade == nil || grade.LLMGrade != 70 {
 				t.Fatalf("grade: %+v, %v", grade, err)
+			}
+		})
+	}
+}
+
+func TestFinalGradingRecoversExpiredLease(t *testing.T) {
+	for _, scenario := range []struct {
+		name       string
+		restart    bool
+		dispatches int
+		want       model.SessionStatus
+	}{
+		{"startup recovers a remaining dispatch", true, 1, model.StatusGraded},
+		{"polling recovers a remaining dispatch", false, 1, model.StatusGraded},
+		{"repeated crashes exhaust dispatches", true, 2, model.StatusGradingFailed},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			var calls atomic.Int32
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"{\"score\":7,\"max_points\":10}"}}]}`)
+			}))
+			t.Cleanup(provider.Close)
+			client, err := llm.New(provider.URL, "test", "fake", "standard", llm.WithMaxRetries(1), llm.WithTimeout(2*time.Second))
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "exam.db")
+			env := newAnswerEnvWithDB(t, 0, client, path)
+			if _, err := env.store.AddMessage(model.Message{ThreadID: env.threadID, Role: model.RoleStudent, Content: "saved answer"}); err != nil {
+				t.Fatal(err)
+			}
+			if rec := env.submit(); rec.Code != http.StatusSeeOther {
+				t.Fatalf("submit: %d", rec.Code)
+			}
+			db, err := sql.Open("sqlite", sqlitedb.DSN(path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = db.Close() })
+			claim := func(s *store.Store) store.EvaluationJob {
+				t.Helper()
+				job, err := s.ClaimEvaluation(false)
+				if err != nil || job == nil {
+					t.Fatalf("claim: %+v, %v", job, err)
+				}
+				return *job
+			}
+			job := claim(env.h.store)
+			for range scenario.dispatches {
+				_, score, err := env.h.evaluateJob(t.Context(), job)
+				if err != nil || score == nil {
+					t.Fatalf("dispatch before crash: score %+v, %v", score, err)
+				}
+				// Lose the response and age both timestamps without waiting for lease expiry.
+				if _, err := db.Exec(`UPDATE evaluation_jobs SET claimed_at=datetime('now','-1 minute'),retry_deadline=? WHERE id=?`,
+					time.Now().Add(-time.Second).UnixMilli(), job.ID); err != nil {
+					t.Fatal(err)
+				}
+				if scenario.restart {
+					reopened, err := store.New(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { _ = reopened.Close() })
+					if _, err := reopened.RecoverInterruptedSessions(); err != nil {
+						t.Fatal(err)
+					}
+					env.h.store = reopened
+				}
+				stale := job
+				job = claim(env.h.store)
+				if err := env.h.store.FinishGrading(stale, model.QuestionScore{LLMScore: 1}); err != nil {
+					t.Fatal(err)
+				}
+				if grade, err := env.h.store.GetGrade(env.sessID); err != nil || grade != nil {
+					t.Fatalf("superseded worker published a grade: %+v, %v", grade, err)
+				}
+			}
+			env.h.processEvaluation(t.Context(), job)
+			s := env.h.store
+			session, err := s.GetSession(env.sessID)
+			if err != nil || session.Status != scenario.want {
+				t.Fatalf("status after recovery: got %+v, want %s, error %v", session, scenario.want, err)
+			}
+			progress, err := s.GradingProgress(env.sessID)
+			if p := progress[env.threadID]; err != nil || p.Attempts != 2 || calls.Load() != 2 ||
+				(scenario.want == model.StatusGradingFailed && p.LastError != "attempts_exhausted") {
+				t.Fatalf("dispatches after recovery: %+v, HTTP requests %d, %v", p, calls.Load(), err)
+			}
+			if scenario.want == model.StatusGradingFailed {
+				if score, err := s.GetScore(env.threadID); err != nil || score != nil {
+					t.Fatalf("published failed score: %+v, %v", score, err)
+				}
+				if grade, err := s.GetGrade(env.sessID); err != nil || grade != nil {
+					t.Fatalf("published failed grade: %+v, %v", grade, err)
+				}
+				return
+			}
+			if grade, err := s.GetGrade(env.sessID); err != nil || grade == nil || grade.LLMGrade != 70 {
+				t.Fatalf("grade on the original session: %+v, %v", grade, err)
 			}
 		})
 	}
