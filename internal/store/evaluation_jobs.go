@@ -188,7 +188,11 @@ func (s *Store) RenewEvaluation(job EvaluationJob) (bool, error) {
 }
 
 func (s *Store) ReleaseEvaluation(job EvaluationJob) error {
-	_, err := s.db.Exec(`UPDATE evaluation_jobs SET claimed_at=NULL WHERE `+activeClaim, job.ID, job.Generation)
+	// Start a fresh time window only if this claim dispatched a grade request.
+	// An unspent claim may belong to a scheduled provider retry.
+	_, err := s.db.Exec(`UPDATE evaluation_jobs SET claimed_at=NULL,
+		retry_deadline=CASE WHEN kind='grade' AND attempts>? THEN 0 ELSE retry_deadline END
+		WHERE `+activeClaim, job.Attempts, job.ID, job.Generation)
 	return err
 }
 

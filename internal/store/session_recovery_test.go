@@ -219,4 +219,37 @@ func TestScheduledRetrySurvivesRestart(t *testing.T) {
 	if retry.Attempts != 1 || retry.Generation != 2 || retry.RetryDeadline != deadline || retry.ThreadID != first.ThreadID {
 		t.Fatalf("lost retry budget: %+v", retry)
 	}
+	// Stopping before this retry dispatches must preserve the provider deadline.
+	if err := s.ReleaseEvaluation(retry); err != nil {
+		t.Fatal(err)
+	}
+	if again := claimJob(t, s); again.Attempts != retry.Attempts || again.RetryDeadline != deadline {
+		t.Fatalf("unspent retry changed on release: %+v", again)
+	}
+}
+
+func TestUpgradeRecoversPreviouslyReleasedGrade(t *testing.T) {
+	s := newTestStore(t)
+	bp, qs := sessionEnv(t, s)
+	id, err := s.CreateSession(bp, 1, qs[:1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.QueueSubmission(id); err != nil {
+		t.Fatal(err)
+	}
+	job := claimJob(t, s)
+	if err := s.ReserveGradeAttempt(t.Context(), job, time.Now().Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	// The old SIGTERM release removed only the lease.
+	if _, err := s.db.Exec(`UPDATE evaluation_jobs SET claimed_at=NULL WHERE id=?`, job.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RecoverInterruptedSessions(); err != nil {
+		t.Fatal(err)
+	}
+	if next := claimJob(t, s); next.ID != job.ID || next.Attempts != 1 || next.RetryDeadline != 0 {
+		t.Fatalf("legacy interrupted dispatch: %+v", next)
+	}
 }
