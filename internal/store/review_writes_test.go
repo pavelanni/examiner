@@ -118,8 +118,12 @@ type gatedConn struct {
 	gate beginGate
 }
 
-func (c gatedConn) Begin() (driver.Tx, error) {
+func (c gatedConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
 	c.gate.entered <- struct{}{}
 	<-c.gate.resume
-	return c.Conn.Begin()
+	conn, ok := c.Conn.(driver.ConnBeginTx)
+	if !ok {
+		return nil, errors.New("SQLite driver does not support BeginTx")
+	}
+	return conn.BeginTx(ctx, opts)
 }
