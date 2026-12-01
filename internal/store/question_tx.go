@@ -108,7 +108,8 @@ func (t *QuestionTx) Insert(q model.Question) (int64, error) {
 }
 
 // Update changes an active question by ID. It returns sql.ErrNoRows if no
-// active row matched: archived questions stay as sessions saw them.
+// active row matched. The requeue_unpublished_evaluation trigger replaces
+// any outstanding claim or staged score affected by a criteria change here.
 func (t *QuestionTx) Update(q model.Question) error {
 	if q.TextNorm == "" {
 		q.TextNorm = model.NormalizeQuestionText(q.Text)

@@ -42,7 +42,8 @@ func (s *Store) migrateQuestionSnapshots() error {
 	return tx.Commit()
 }
 
-// GetThreadQuestion returns the criteria used to grade this specific attempt.
+// GetThreadQuestion reads the frozen grading criteria for a completed attempt
+// and the current question for an active attempt. Bank ownership stays live.
 func (s *Store) GetThreadQuestion(threadID int64) (model.Question, error) {
 	return scanQuestion(s.db.QueryRow(`SELECT q.id, q.course_id, COALESCE(v.text, q.text),
 		COALESCE(v.text_norm, q.text_norm), COALESCE(v.difficulty, q.difficulty), COALESCE(v.topic, q.topic),

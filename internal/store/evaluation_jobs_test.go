@@ -240,6 +240,16 @@ func TestEditedQuestionIsGradedAgainstCurrentCriteria(t *testing.T) {
 				view.Threads[0].Score.LLMScore != 4 || view.Threads[0].Question.MaxPoints != 5 {
 				t.Fatalf("grade and question must use the same maximum: %+v", view)
 			}
+			// After publication a further edit must retain the version used by
+			// the replacement job, even after the original worker returned.
+			q.MaxPoints = 3
+			if err := s.InQuestionTx(t.Context(), func(tx *QuestionTx) error { return tx.Update(q) }); err != nil {
+				t.Fatal(err)
+			}
+			frozen, err := s.GetThreadQuestion(old.ThreadID)
+			if err != nil || frozen.MaxPoints != 5 {
+				t.Fatalf("published criteria after another bank edit: %+v, %v", frozen, err)
+			}
 		})
 	}
 }

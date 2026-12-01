@@ -166,7 +166,8 @@ func (s *Store) ReserveGradeAttempt(ctx context.Context, job EvaluationJob, dead
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE evaluation_jobs SET attempts=attempts+1,retry_deadline=?
+	// The scheduled wait ends at dispatch. Only FailGrading sets another ready_at.
+	res, err := s.db.ExecContext(ctx, `UPDATE evaluation_jobs SET attempts=attempts+1,ready_at=0,retry_deadline=?
 		WHERE `+activeClaim+` AND kind='grade' AND attempts=?`, deadline.UnixMilli(), job.ID, job.Generation, job.Attempts)
 	if err != nil {
 		return err

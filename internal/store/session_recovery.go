@@ -17,8 +17,9 @@ func (s *Store) RecoverInterruptedSessions() (int64, error) {
 	if _, err := tx.Exec(`UPDATE evaluation_jobs SET claimed_at=NULL,retry_deadline=0 WHERE state='pending' AND `+expiredClaim, int64(EvaluationLease/time.Second)); err != nil {
 		return 0, err
 	}
-	// Older releases kept the deadline when shutting down during the first
-	// dispatch. A scheduled retry always has a nonzero ready_at.
+	// A spent dispatch has no pending schedule. This also recovers first
+	// dispatches released by older versions. An old nonzero ready_at cannot
+	// distinguish a dispatched retry from an unspent one; preserve its deadline.
 	if _, err := tx.Exec(`UPDATE evaluation_jobs SET retry_deadline=0 WHERE kind='grade' AND state='pending'
 		AND claimed_at IS NULL AND attempts>0 AND ready_at=0 AND retry_deadline<>0`); err != nil {
 		return 0, err

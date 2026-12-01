@@ -253,3 +253,52 @@ func TestUpgradeRecoversPreviouslyReleasedGrade(t *testing.T) {
 		t.Fatalf("legacy interrupted dispatch: %+v", next)
 	}
 }
+
+func TestInterruptedDispatchedRetryClearsItsSchedule(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "exam.db")
+	s := openEvaluationStore(t, path)
+	bp, qs := sessionEnv(t, s)
+	id, err := s.CreateSession(bp, 1, qs[:1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.QueueSubmission(id); err != nil {
+		t.Fatal(err)
+	}
+	first := claimJob(t, s)
+	deadline := time.Now().Add(time.Minute)
+	if err := s.ReserveGradeAttempt(t.Context(), first, deadline); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.FailGrading(first, "HTTP 503", time.Now().UnixMilli(), deadline.UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	retry := claimJob(t, s)
+	if retry.Attempts != 1 || retry.RetryDeadline != deadline.UnixMilli() {
+		t.Fatalf("scheduled retry: %+v", retry)
+	}
+	if err := s.ReserveGradeAttempt(t.Context(), retry, deadline); err != nil {
+		t.Fatal(err)
+	}
+	var readyAt int64
+	if err := s.db.QueryRow(`SELECT ready_at FROM evaluation_jobs WHERE id=?`, retry.ID).Scan(&readyAt); err != nil || readyAt != 0 {
+		t.Fatalf("dispatched retry still scheduled: %d, %v", readyAt, err)
+	}
+	if _, err := s.db.Exec(`UPDATE evaluation_jobs SET retry_deadline=1 WHERE id=?`, retry.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReleaseEvaluation(retry); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = openEvaluationStore(t, path)
+	if _, err := s.RecoverInterruptedSessions(); err != nil {
+		t.Fatal(err)
+	}
+	next := claimJob(t, s)
+	if next.ID != first.ID || next.SessionID != id || next.Attempts != 2 || next.RetryDeadline != 0 {
+		t.Fatalf("restarted scheduled dispatch: %+v", next)
+	}
+}
