@@ -22,6 +22,12 @@ func TestPrepFiles(t *testing.T) {
 		return
 	}
 	dir := t.TempDir()
+	t.Chdir(dir)
+	// An empty --output-dir means the current directory even if the system
+	// temporary directory is unavailable or resides on another filesystem.
+	for _, key := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(key, filepath.Join(dir, "unavailable-temp"))
+	}
 	write := func(name, content string) {
 		t.Helper()
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
@@ -40,7 +46,7 @@ func TestPrepFiles(t *testing.T) {
 	write("q.json", `[{"text":"Question","topic":"Topic","rubric":"Criteria","model_answer":"Answer","max_points":10,"difficulty":"easy"}]`)
 	prep := func() error {
 		cmd := rootCmd()
-		cmd.SetArgs([]string{"prep", "--manifest", filepath.Join(dir, "exam.yaml"), "--output-dir", dir})
+		cmd.SetArgs([]string{"prep", "--manifest", filepath.Join(dir, "exam.yaml"), "--output-dir="})
 		return cmd.Execute()
 	}
 	const db, creds = "retry.db", "retry-creds.csv"

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
+	"sync"
 	"testing"
 
 	"github.com/pavelanni/examiner/internal/grader/store"
@@ -140,54 +141,118 @@ func TestFinalizeGrade(t *testing.T) {
 	}
 }
 
-func TestConfirmedReviewRejectsAStaleEditor(t *testing.T) {
+func concurrentReviewFixture(t *testing.T) (first, other *store.Store, examID string, sessionID, questionID int64) {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "grader.db")
-	s, err := store.New(path)
-	if err != nil {
-		t.Fatal(err)
+	open := func() *store.Store {
+		t.Helper()
+		s, err := store.New(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		return s
 	}
-	defer func() { _ = s.Close() }()
-	other, err := store.New(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = other.Close() }()
+	first, other = open(), open()
 	export := sampleExport()
-	if err := s.ImportExam(export); err != nil {
+	if err := first.ImportExam(export); err != nil {
 		t.Fatal(err)
 	}
-	students, err := s.ListStudentsForExam(export.ExamID)
+	students, err := first.ListStudentsForExam(export.ExamID)
 	if err != nil || len(students) != 1 {
 		t.Fatalf("imported students: %+v, %v", students, err)
 	}
-	id := students[0].SessionID
-	review, err := other.GetReviewData(id)
-	if err != nil {
-		t.Fatal(err)
+	review, err := other.GetReviewData(students[0].SessionID)
+	if err != nil || review == nil || len(review.Questions) != 1 {
+		t.Fatalf("review fixture: %+v, %v", review, err)
 	}
-	q := review.Questions[0].ID
-	if err := s.UpdateTeacherScore(export.ExamID, id, q, 7.3, "saved"); err != nil {
+	return first, other, export.ExamID, review.SessionID, review.Questions[0].ID
+}
+
+func TestConcurrentReviewWrites(t *testing.T) {
+	s, other, examID, id, q := concurrentReviewFixture(t)
+	if err := s.UpdateTeacherScore(examID, id, q, 7.3, "saved"); err != nil {
 		t.Fatal(err)
 	}
 	teacher, err := s.CreateUser(model.User{Username: "reviewer", Role: model.UserRoleTeacher})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.FinalizeGrade(export.ExamID, id, 42.9, "confirmed", teacher); err != nil {
-		t.Fatal(err)
-	}
-	confirmed, err := s.GetReviewData(id)
+	secondTeacher, err := other.CreateUser(model.User{Username: "another reviewer", Role: model.UserRoleTeacher})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := other.UpdateTeacherScore(export.ExamID, id, q, 4.5, "stale"); !errors.Is(err, store.ErrReviewClosed) {
+	first, second := raceReviewWrites(
+		func() error { return s.FinalizeGrade(examID, id, 42.9, "first", teacher) },
+		func() error { return other.FinalizeGrade(examID, id, 70, "second", secondTeacher) },
+	)
+	wantGrade, wantComment, wantTeacher := 42.9, "first", teacher
+	if second == nil {
+		first, second = second, first
+		wantGrade, wantComment, wantTeacher = 70, "second", secondTeacher
+	}
+	if first != nil || !errors.Is(second, store.ErrReviewClosed) {
+		t.Fatalf("concurrent confirmation: %v, %v", first, second)
+	}
+	confirmed, err := s.GetReviewData(id)
+	if err != nil || confirmed == nil || confirmed.Grade == nil || confirmed.Grade.FinalGrade == nil || *confirmed.Grade.FinalGrade != wantGrade ||
+		confirmed.Grade.TeacherComment != wantComment || confirmed.Grade.ReviewedBy == nil || *confirmed.Grade.ReviewedBy != wantTeacher {
+		t.Fatalf("winning review: %+v, %v", confirmed, err)
+	}
+	if err := other.UpdateTeacherScore(examID, id, q, 4.5, "stale"); !errors.Is(err, store.ErrReviewClosed) {
 		t.Fatalf("late edit: %v", err)
 	}
-	if err := other.FinalizeGrade(export.ExamID, id, 22, "stale", teacher); !errors.Is(err, store.ErrReviewClosed) {
+	if err := other.FinalizeGrade(examID, id, 22, "stale", teacher); !errors.Is(err, store.ErrReviewClosed) {
 		t.Fatalf("late confirmation: %v", err)
 	}
 	after, err := other.GetReviewData(id)
 	if err != nil || !reflect.DeepEqual(after, confirmed) {
 		t.Fatalf("stale tab changed the confirmed review: %+v, %v", after, err)
 	}
+}
+
+func TestScoreRacingConfirmation(t *testing.T) {
+	s, other, examID, id, q := concurrentReviewFixture(t)
+	reviewer, err := s.CreateUser(model.User{Username: "teacher", Role: model.UserRoleTeacher})
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit, confirm := raceReviewWrites(
+		func() error { return s.UpdateTeacherScore(examID, id, q, 7.3, "edited") },
+		func() error { return other.FinalizeGrade(examID, id, 42.9, "confirmed", reviewer) },
+	)
+	if confirm != nil || (edit != nil && !errors.Is(edit, store.ErrReviewClosed)) {
+		t.Fatalf("edit: %v, confirmation: %v", edit, confirm)
+	}
+	after, err := other.GetReviewData(id)
+	if err != nil || after == nil || after.Status != "reviewed" || after.Grade == nil || after.Grade.FinalGrade == nil || *after.Grade.FinalGrade != 42.9 {
+		t.Fatalf("confirmed review: %+v, %v", after, err)
+	}
+	score := after.Questions[0]
+	if edit == nil {
+		if score.TeacherScore == nil || *score.TeacherScore != 7.3 || score.TeacherComment != "edited" {
+			t.Fatalf("winning edit was lost: %+v", score)
+		}
+	} else if score.TeacherScore != nil || score.TeacherComment != "" {
+		t.Fatalf("rejected edit was saved: %+v", score)
+	}
+}
+
+func raceReviewWrites(first, second func() error) (error, error) {
+	start := make(chan struct{})
+	var ready sync.WaitGroup
+	ready.Add(2)
+	submit := func(write func() error) <-chan error {
+		done := make(chan error, 1)
+		go func() {
+			ready.Done()
+			<-start
+			done <- write()
+		}()
+		return done
+	}
+	a, b := submit(first), submit(second)
+	ready.Wait()
+	close(start)
+	return <-a, <-b
 }

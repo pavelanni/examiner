@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/pavelanni/examiner/internal/model"
+	"github.com/pavelanni/examiner/internal/store"
 )
 
 func (e *answerEnv) get(t *testing.T, path string) string {
@@ -212,5 +213,17 @@ func TestLiveScoreLabelDropsAfterReview(t *testing.T) {
 	}
 	if strings.Contains(body, "preliminary") {
 		t.Error("after review: label should be gone")
+	}
+	q, err := env.store.GetThreadQuestion(env.threadID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q.MaxPoints = 5
+	if err := env.store.InQuestionTx(t.Context(), func(tx *store.QuestionTx) error { return tx.Update(q) }); err != nil {
+		t.Fatal(err)
+	}
+	fragment := env.get(t, fmt.Sprintf("/exam/%d/answer/%d", env.sessID, env.threadID))
+	if !strings.Contains(fragment, liveScore) {
+		t.Errorf("reviewed feedback: want original score %q after bank edit", liveScore)
 	}
 }

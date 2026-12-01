@@ -687,7 +687,7 @@ func runPrep(cmd *cobra.Command, _ []string) error {
 	v := viperForCmd(cmd)
 
 	manifestPath := v.GetString("manifest")
-	outputDir := v.GetString("output-dir")
+	outputDir := filepath.Clean(v.GetString("output-dir"))
 
 	// Parse manifest YAML.
 	manifestData, err := os.ReadFile(manifestPath)

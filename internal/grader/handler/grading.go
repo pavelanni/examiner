@@ -122,22 +122,28 @@ func (h *Handler) handleUpdateScore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Find the updated question for the htmx partial response.
-	if data != nil {
-		for _, q := range data.Questions {
-			if q.ID == questionID {
-				successMsg := "Score saved"
-				w.Header().Set("Content-Type", "text/html; charset=utf-8")
-				if err := views.ScoreForm(examID, sessionID, q, &successMsg).Render(r.Context(), w); err != nil {
-					slog.Error("render score form", "error", err)
-				}
-				// Out-of-band swap: update grade summaries and finalize input.
-				if err := views.GradeSummaryOOB(*data).Render(r.Context(), w); err != nil {
-					slog.Error("render grade summary oob", "error", err)
-				}
-				return
-			}
+	if data == nil {
+		http.Error(w, "session not found", http.StatusNotFound)
+		return
+	}
+	// Another teacher can confirm between this save and the refreshed summary.
+	if data.Status == "reviewed" {
+		w.Header().Set("HX-Refresh", "true")
+		return
+	}
+	for _, q := range data.Questions {
+		if q.ID != questionID {
+			continue
 		}
+		successMsg := "Score saved"
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if err := views.ScoreForm(examID, sessionID, q, &successMsg).Render(r.Context(), w); err != nil {
+			slog.Error("render score form", "error", err)
+		}
+		if err := views.GradeSummaryOOB(*data).Render(r.Context(), w); err != nil {
+			slog.Error("render grade summary oob", "error", err)
+		}
+		return
 	}
 
 	http.Error(w, "question not found after update", http.StatusInternalServerError)

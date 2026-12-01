@@ -196,6 +196,10 @@ func TestFinalGradingRecoversInterruptedDispatch(t *testing.T) {
 					if err := env.h.store.ReleaseEvaluation(job); err != nil {
 						t.Fatal(err)
 					}
+					var deadline int64
+					if err := db.QueryRow(`SELECT retry_deadline FROM evaluation_jobs WHERE id=?`, job.ID).Scan(&deadline); err != nil || deadline != 0 {
+						t.Fatalf("deadline immediately after release: %d, %v", deadline, err)
+					}
 				}
 				if scenario.restart {
 					reopened, err := store.New(path)
