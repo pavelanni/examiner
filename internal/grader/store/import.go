@@ -58,13 +58,20 @@ func (s *Store) ImportExam(exp model.ExamExport) error {
 		}
 		// This importer commits a snapshot once per exam ID. Keep the ID
 		// available for the completed export if final grades are still missing.
+		if sr.Status == model.StatusInProgress {
+			return fmt.Errorf("session %d for %q is %s: submit the attempt or reset it, then export again after grading", sr.SessionNumber, sr.ExternalID, sr.Status)
+		}
 		if sr.Status.GradingIncomplete() {
 			return fmt.Errorf("session %d for %q is %s: finish grading in Teacher Review and export again", sr.SessionNumber, sr.ExternalID, sr.Status)
 		}
-		if sr.Status != model.StatusGraded {
+		if sr.Status != model.StatusGraded && sr.Status != model.StatusReviewed {
 			slog.Warn("importing student with non-graded status",
 				"external_id", sr.ExternalID,
 				"status", sr.Status)
+		}
+
+		if sr.LLMGrade == nil {
+			return fmt.Errorf("session %d for %q is missing its grade: export again after grading", sr.SessionNumber, sr.ExternalID)
 		}
 
 		// Insert student.
@@ -80,7 +87,7 @@ func (s *Store) ImportExam(exp model.ExamExport) error {
 
 		// Insert exam session.
 		esRes, err := tx.Exec(`INSERT INTO exam_sessions (exam_db_id, student_id, session_number, status, started_at, submitted_at, llm_grade)
-			VALUES (?, ?, ?, 'imported', ?, ?, COALESCE(?,0))`,
+			VALUES (?, ?, ?, 'imported', ?, ?, ?)`,
 			examDBID, studentID, sr.SessionNumber, sr.StartedAt, sr.SubmittedAt, sr.LLMGrade)
 		if err != nil {
 			return fmt.Errorf("insert exam_session: %w", err)
@@ -91,6 +98,9 @@ func (s *Store) ImportExam(exp model.ExamExport) error {
 		}
 
 		for pos, qr := range sr.Questions {
+			if qr.LLMScore == nil {
+				return fmt.Errorf("question %d in session %d for %q is missing its score: export again after grading", pos+1, sr.SessionNumber, sr.ExternalID)
+			}
 			// Insert question.
 			qRes, err := tx.Exec(`INSERT INTO questions (session_id, position, text, topic, difficulty, max_points, rubric, model_answer)
 				VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -113,7 +123,7 @@ func (s *Store) ImportExam(exp model.ExamExport) error {
 			}
 
 			// Insert score (teacher fields left as NULL defaults).
-			if _, err := tx.Exec(`INSERT INTO scores (question_id, llm_score, llm_feedback) VALUES (?, COALESCE(?,0), ?)`,
+			if _, err := tx.Exec(`INSERT INTO scores (question_id, llm_score, llm_feedback) VALUES (?, ?, ?)`,
 				questionID, qr.LLMScore, qr.LLMFeedback); err != nil {
 				return fmt.Errorf("insert score: %w", err)
 			}

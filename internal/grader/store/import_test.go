@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -108,24 +109,63 @@ func TestImportExamSkipsAnnulledAttempts(t *testing.T) {
 }
 
 func TestUnfinishedGradeDoesNotConsumeExamImport(t *testing.T) {
-	for _, status := range []model.SessionStatus{model.StatusSubmitted, model.StatusGrading, model.StatusGradingFailed} {
+	for _, status := range []model.SessionStatus{model.StatusInProgress, model.StatusSubmitted, model.StatusGrading, model.StatusGradingFailed} {
 		t.Run(string(status), func(t *testing.T) {
 			s := newTestStore(t)
 			defer func() { _ = s.Close() }()
 			exp := sampleExport()
 			pending := exp.Results[0]
+			pending.ExternalID = "STU-002"
+			pending.SessionNumber = 2
 			pending.Status = status
 			pending.LLMGrade = nil
 			exp.Results = append(exp.Results, pending)
-			if err := s.ImportExam(exp); err == nil {
-				t.Fatal("imported unpublished scores")
+			if err := s.ImportExam(exp); err == nil || !strings.Contains(err.Error(), pending.ExternalID) || !strings.Contains(err.Error(), string(status)) {
+				t.Fatalf("expected unfinished attempt details, got %v", err)
 			}
 			exams, err := s.ListExams()
 			if err != nil || len(exams) != 0 {
 				t.Fatalf("partial import: %+v, %v", exams, err)
 			}
-			if err := s.ImportExam(sampleExport()); err != nil {
+			zero := 0.0
+			exp.Results[1].Status = model.StatusGraded
+			exp.Results[1].LLMGrade = &zero
+			exp.Results[1].Questions = []model.QuestionResult{{Text: "Unanswered", MaxPoints: 10, LLMScore: &zero}}
+			if err := s.ImportExam(exp); err != nil {
 				t.Fatalf("completed export cannot be imported: %v", err)
+			}
+			students, err := s.ListStudentsForExam(exp.ExamID)
+			if err != nil || len(students) != 2 {
+				t.Fatalf("imported students: %+v, %v", students, err)
+			}
+			for _, st := range students {
+				if st.ExternalID == pending.ExternalID {
+					review, err := s.GetReviewData(st.SessionID)
+					if err != nil || review.LLMGrade != 0 || review.Questions[0].LLMScore != 0 {
+						t.Fatalf("imported zero: %+v, %v", review, err)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestImportRequiresPublishedScores(t *testing.T) {
+	for _, field := range []string{"grade", "question score"} {
+		t.Run(field, func(t *testing.T) {
+			s := newTestStore(t)
+			defer func() { _ = s.Close() }()
+			exp := sampleExport()
+			if field == "grade" {
+				exp.Results[0].LLMGrade = nil
+			} else {
+				exp.Results[0].Questions[0].LLMScore = nil
+			}
+			if err := s.ImportExam(exp); err == nil {
+				t.Fatalf("accepted missing %s as zero", field)
+			}
+			if err := s.ImportExam(sampleExport()); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}
