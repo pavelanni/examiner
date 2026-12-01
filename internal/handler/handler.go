@@ -418,7 +418,7 @@ func (h *Handler) handleUpdateScore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	question, err := h.store.GetQuestion(thread.QuestionID)
+	question, err := h.store.GetThreadQuestion(thread.ID)
 	if err != nil {
 		slog.Error("failed to get question for score update", "question_id", thread.QuestionID, "error", err)
 		httpError(w, r, http.StatusInternalServerError, "ErrInternal")
@@ -431,6 +431,10 @@ func (h *Handler) handleUpdateScore(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.store.UpdateTeacherScore(threadID, score, comment); err != nil {
+		if errors.Is(err, store.ErrNotAwaitingReview) {
+			httpError(w, r, http.StatusConflict, "ErrNotAwaitingReview")
+			return
+		}
 		if sessionResetConflict(w, r, err) {
 			return
 		}
@@ -459,33 +463,15 @@ func (h *Handler) handleFinalize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sess, err := h.store.GetSession(sessionID)
-	if err != nil {
-		lookupError(w, r, err, "failed to get session for finalize", "session_id", sessionID)
-		return
-	}
-	// Only a graded session can be confirmed: earlier there is nothing to
-	// confirm, and confirming again would overwrite the first reviewer.
-	if sess.Status != model.StatusGraded {
-		httpError(w, r, http.StatusConflict, "ErrNotAwaitingReview")
-		return
-	}
-
 	user := model.UserFromContext(r.Context())
 	if err := h.store.FinalizeGrade(sessionID, finalGrade, user.ID); err != nil {
-		if sessionResetConflict(w, r, err) {
+		if errors.Is(err, store.ErrNotAwaitingReview) {
+			httpError(w, r, http.StatusConflict, "ErrNotAwaitingReview")
 			return
 		}
-		slog.Error("failed to finalize grade", "session_id", sessionID, "error", err)
-		httpError(w, r, http.StatusInternalServerError, "ErrInternal")
-		return
-	}
-	if err := h.store.UpdateSessionStatus(sessionID, model.StatusReviewed); err != nil {
-		if sessionResetConflict(w, r, err) {
-			return
+		if !sessionResetConflict(w, r, err) {
+			lookupError(w, r, err, "failed to finalize grade", "session_id", sessionID)
 		}
-		slog.Error("failed to update session to reviewed", "session_id", sessionID, "error", err)
-		httpError(w, r, http.StatusInternalServerError, "ErrInternal")
 		return
 	}
 

@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -9,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/pavelanni/examiner/internal/grader/handler/views"
+	"github.com/pavelanni/examiner/internal/grader/store"
 	"github.com/pavelanni/examiner/internal/model"
 )
 
@@ -104,29 +107,19 @@ func (h *Handler) handleUpdateScore(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid score", http.StatusBadRequest)
 		return
 	}
-	if score < 0 {
-		http.Error(w, "score must be >= 0", http.StatusBadRequest)
+	if err := h.store.UpdateTeacherScore(examID, sessionID, questionID, score, r.FormValue("teacher_comment")); err != nil {
+		reviewWriteError(w, err)
 		return
 	}
-	comment := r.FormValue("teacher_comment")
-
-	if err := h.store.UpdateTeacherScore(questionID, score, comment); err != nil {
-		slog.Error("update teacher score", "error", err, "questionID", questionID)
-		http.Error(w, "internal error", http.StatusInternalServerError)
+	if r.Header.Get("HX-Request") != "true" {
+		http.Redirect(w, r, fmt.Sprintf("/exam/%s/student/%d", examID, sessionID), http.StatusSeeOther)
 		return
 	}
-
-	// Transition session from "imported" to "in_review" on first score.
 	data, err := h.store.GetReviewData(sessionID)
 	if err != nil {
 		slog.Error("get review data after score update", "error", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
-	}
-	if data != nil && data.Status == "imported" {
-		if err := h.store.SetSessionStatus(sessionID, "in_review"); err != nil {
-			slog.Error("set session status", "error", err, "sessionID", sessionID)
-		}
 	}
 
 	// Find the updated question for the htmx partial response.
@@ -169,7 +162,7 @@ func (h *Handler) handleFinalize(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid grade", http.StatusBadRequest)
 		return
 	}
-	if finalGrade < 0 || finalGrade > 100 {
+	if !(finalGrade >= 0 && finalGrade <= 100) {
 		http.Error(w, "grade must be between 0 and 100", http.StatusBadRequest)
 		return
 	}
@@ -181,11 +174,24 @@ func (h *Handler) handleFinalize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.store.FinalizeGrade(sessionID, finalGrade, teacherComment, user.ID); err != nil {
-		slog.Error("finalize grade", "error", err, "sessionID", sessionID)
-		http.Error(w, "internal error", http.StatusInternalServerError)
+	if err := h.store.FinalizeGrade(examID, sessionID, finalGrade, teacherComment, user.ID); err != nil {
+		reviewWriteError(w, err)
 		return
 	}
 
 	http.Redirect(w, r, fmt.Sprintf("/exam/%s", examID), http.StatusSeeOther)
+}
+
+func reviewWriteError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, store.ErrReviewClosed):
+		http.Error(w, "This attempt has already been reviewed. Reload the page to see the confirmed result.", http.StatusConflict)
+	case errors.Is(err, store.ErrScoreRange):
+		http.Error(w, err.Error(), http.StatusBadRequest)
+	case errors.Is(err, sql.ErrNoRows):
+		http.Error(w, "review record not found", http.StatusNotFound)
+	default:
+		slog.Error("save review", "error", err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+	}
 }

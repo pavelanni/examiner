@@ -162,7 +162,7 @@ func (h *Handler) evaluateJob(ctx context.Context, job store.EvaluationJob) (*mo
 		return nil, nil, err
 	}
 	if !job.Feedback && len(messages) == 0 {
-		return nil, &model.QuestionScore{ThreadID: thread.ID, LLMFeedback: "No answer provided."}, nil
+		return nil, &model.QuestionScore{ThreadID: thread.ID, LLMFeedback: model.NoAnswerFeedback}, nil
 	}
 	question, err := h.store.GetQuestion(thread.QuestionID)
 	if err != nil {

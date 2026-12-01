@@ -386,6 +386,9 @@ func TestScores(t *testing.T) {
 	}
 
 	// UpdateTeacherScore
+	if err := s.UpdateSessionStatus(sessID, model.StatusGraded); err != nil {
+		t.Fatal(err)
+	}
 	err = s.UpdateTeacherScore(threadID, 9.0, "Great")
 	if err != nil {
 		t.Fatalf("UpdateTeacherScore: %v", err)
@@ -443,6 +446,9 @@ func TestGrades(t *testing.T) {
 	}
 
 	// FinalizeGrade
+	if err := s.UpdateSessionStatus(sessID, model.StatusGraded); err != nil {
+		t.Fatal(err)
+	}
 	err = s.FinalizeGrade(sessID, 88.0, 1)
 	if err != nil {
 		t.Fatalf("FinalizeGrade: %v", err)

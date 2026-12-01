@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -169,52 +170,58 @@ func (s *Store) GetReviewData(sessionID int64) (*ReviewData, error) {
 	return &rd, nil
 }
 
-// UpdateTeacherScore sets the teacher score and comment for a question.
-func (s *Store) UpdateTeacherScore(questionID int64, score float64, comment string) error {
-	_, err := s.db.Exec(
-		`UPDATE scores SET teacher_score = ?, teacher_comment = ? WHERE question_id = ?`,
-		score, comment, questionID,
-	)
-	if err != nil {
-		return fmt.Errorf("update teacher score: %w", err)
-	}
-	return nil
-}
+var (
+	ErrReviewClosed = errors.New("this attempt has already been reviewed")
+	ErrScoreRange   = errors.New("score must be within the question's point range")
+)
 
-// FinalizeGrade sets the final grade, marks the session as reviewed,
-// and records who reviewed it.
-func (s *Store) FinalizeGrade(sessionID int64, finalGrade float64, comment string, reviewerID int64) error {
+// withOpenReview serializes teacher edits against finalization on any connection.
+// BEGIN IMMEDIATE holds the write lock from the status check through commit.
+func (s *Store) withOpenReview(examID string, sessionID int64, nextStatus string, write func(*sql.Tx) error) error {
 	tx, err := s.db.Begin()
 	if err != nil {
-		return fmt.Errorf("begin tx: %w", err)
+		return err
 	}
-	defer tx.Rollback() //nolint:errcheck
-
-	if _, err := tx.Exec(
-		`UPDATE grades SET final_grade = ?, teacher_comment = ?, reviewed_by = ?, reviewed_at = ? WHERE session_id = ?`,
-		finalGrade, comment, reviewerID, time.Now().UTC(), sessionID,
-	); err != nil {
-		return fmt.Errorf("update grade: %w", err)
+	defer func() { _ = tx.Rollback() }()
+	var status string
+	if err := tx.QueryRow(`SELECT s.status FROM exam_sessions s JOIN exams e ON e.id = s.exam_db_id
+		WHERE e.exam_id = ? AND s.id = ?`, examID, sessionID).Scan(&status); err != nil {
+		return err
 	}
-
-	if _, err := tx.Exec(
-		`UPDATE exam_sessions SET status = 'reviewed' WHERE id = ?`,
-		sessionID,
-	); err != nil {
-		return fmt.Errorf("update session status: %w", err)
+	if status != "imported" && status != "in_review" {
+		return ErrReviewClosed
 	}
-
+	if err := write(tx); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE exam_sessions SET status = ? WHERE id = ?`, nextStatus, sessionID); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
-// SetSessionStatus updates the status of an exam session.
-func (s *Store) SetSessionStatus(sessionID int64, status string) error {
-	_, err := s.db.Exec(
-		`UPDATE exam_sessions SET status = ? WHERE id = ?`,
-		status, sessionID,
-	)
-	if err != nil {
-		return fmt.Errorf("set session status: %w", err)
-	}
-	return nil
+// UpdateTeacherScore saves one question and starts the teacher's review.
+func (s *Store) UpdateTeacherScore(examID string, sessionID, questionID int64, score float64, comment string) error {
+	return s.withOpenReview(examID, sessionID, "in_review", func(tx *sql.Tx) error {
+		var maxPoints int
+		if err := tx.QueryRow(`SELECT max_points FROM questions WHERE id = ? AND session_id = ?`,
+			questionID, sessionID).Scan(&maxPoints); err != nil {
+			return err
+		}
+		if !(score >= 0 && score <= float64(maxPoints)) {
+			return ErrScoreRange
+		}
+		var updated int64
+		return tx.QueryRow(`UPDATE scores SET teacher_score = ?, teacher_comment = ? WHERE question_id = ? RETURNING question_id`,
+			score, comment, questionID).Scan(&updated)
+	})
+}
+
+// FinalizeGrade confirms the result and records its reviewer in one transaction.
+func (s *Store) FinalizeGrade(examID string, sessionID int64, finalGrade float64, comment string, reviewerID int64) error {
+	return s.withOpenReview(examID, sessionID, "reviewed", func(tx *sql.Tx) error {
+		var updated int64
+		return tx.QueryRow(`UPDATE grades SET final_grade = ?, teacher_comment = ?, reviewed_by = ?, reviewed_at = ?
+			WHERE session_id = ? RETURNING session_id`, finalGrade, comment, reviewerID, time.Now().UTC(), sessionID).Scan(&updated)
+	})
 }

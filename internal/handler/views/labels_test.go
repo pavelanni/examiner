@@ -17,7 +17,7 @@ func langCtx(t *testing.T, lang string) context.Context {
 	if err := i18n.Init("en"); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
-	return i18n.WithLocalizer(context.Background(), i18n.NewLocalizer(lang))
+	return i18n.WithLang(i18n.WithLocalizer(context.Background(), i18n.NewLocalizer(lang)), lang)
 }
 
 func TestSessionStatusLabelAll(t *testing.T) {
@@ -107,6 +107,44 @@ func TestAdminQuestionsPageHasFormatHelp(t *testing.T) {
 	for _, want := range []string{"Формат файла", "/teacher/questions-example.json", "Скачать пример", "model_answer", "max_points", "white-space: pre-wrap"} {
 		if !strings.Contains(html, want) {
 			t.Errorf("format help lacks %q", want)
+		}
+	}
+}
+
+func TestLanguageAndUnansweredFeedback(t *testing.T) {
+	for _, lang := range []string{"en", "ru"} {
+		ctx := model.ContextWithBasePath(langCtx(t, lang), "/school")
+		view := model.SessionView{
+			Session: model.ExamSession{ID: 1, Status: model.StatusGraded},
+			Threads: []model.ThreadView{
+				{Score: &model.QuestionScore{LLMFeedback: model.NoAnswerFeedback}},
+				{Messages: []model.Message{{Role: model.RoleStudent, Content: "answer"}},
+					Score: &model.QuestionScore{LLMFeedback: "No answer provided."}},
+			},
+		}
+		for _, page := range []interface {
+			Render(context.Context, io.Writer) error
+		}{
+			ReviewPage(view, nil), ResultsPage(view, model.ResultsPolicy{LLMResults: true}),
+		} {
+			var buf bytes.Buffer
+			if err := page.Render(ctx, &buf); err != nil {
+				t.Fatal(err)
+			}
+			html := buf.String()
+			if !strings.Contains(html, `<html lang="`+lang+`"`) || !strings.Contains(html, `href="/school/"`) {
+				t.Errorf("%s page language or base path missing", lang)
+			}
+			wantEnglish := 2
+			if lang == "ru" {
+				wantEnglish = 1 // Only the provider's text remains in its original language.
+				if strings.Count(html, "Ответ не предоставлен.") != 1 {
+					t.Error("missing translated empty-answer feedback")
+				}
+			}
+			if n := strings.Count(html, "No answer provided."); n != wantEnglish {
+				t.Errorf("%s: English feedback appeared %d times, want %d", lang, n, wantEnglish)
+			}
 		}
 	}
 }

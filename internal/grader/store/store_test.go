@@ -68,11 +68,8 @@ func TestFullGradingWorkflow(t *testing.T) {
 
 	// 5. Update teacher score — verify transition to in_review
 	questionID := data.Questions[0].ID
-	if err := s.UpdateTeacherScore(questionID, 9.0, "Well done"); err != nil {
+	if err := s.UpdateTeacherScore("test-exam-1", sessionID, questionID, 9.0, "Well done"); err != nil {
 		t.Fatalf("UpdateTeacherScore: %v", err)
-	}
-	if err := s.SetSessionStatus(sessionID, "in_review"); err != nil {
-		t.Fatalf("SetSessionStatus: %v", err)
 	}
 
 	data, _ = s.GetReviewData(sessionID)
@@ -93,7 +90,7 @@ func TestFullGradingWorkflow(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
-	if err := s.FinalizeGrade(sessionID, 90.0, "Great work", 1); err != nil {
+	if err := s.FinalizeGrade("test-exam-1", sessionID, 90.0, "Great work", 1); err != nil {
 		t.Fatalf("FinalizeGrade: %v", err)
 	}
 

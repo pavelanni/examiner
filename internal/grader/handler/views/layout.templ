@@ -13,8 +13,16 @@ templ Layout(title string) {
 			<meta charset="UTF-8"/>
 			<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
 			<title>{ title }</title>
-			<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@picocss/pico@2/css/pico.min.css"/>
-			<script src="https://unpkg.com/htmx.org@2.0.4"></script>
+			<link rel="stylesheet" href="/assets/pico-2.1.1.min.css"/>
+			<script src="/assets/htmx-2.0.4.min.js"></script>
+			<script>
+				document.addEventListener("htmx:responseError", function (event) {
+					var alert = event.detail.elt.querySelector("[role=alert]");
+					if (alert) {
+						alert.textContent = event.detail.xhr.responseText;
+					}
+				});
+			</script>
 			<style>
 				.thread { border: 1px solid var(--pico-muted-border-color); border-radius: 8px; padding: 1rem; margin-bottom: 1.5rem; }
 				.message { padding: 0.5rem 1rem; margin: 0.5rem 0; border-radius: 6px; }

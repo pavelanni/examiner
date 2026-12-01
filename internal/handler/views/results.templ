@@ -88,7 +88,7 @@ templ ResultsPage(view model.SessionView, policy model.ResultsPolicy) {
 									<em>({ t(ctx, "Preliminary") })</em>
 								}
 							</p>
-							<div><strong>{ t(ctx, "LLMFeedback") }</strong> <div class="markdown">@markdown(tv.Score.LLMFeedback)
+							<div><strong>{ t(ctx, "LLMFeedback") }</strong> <div class="markdown">@markdown(scoreFeedback(ctx, tv))
 </div></div>
 						}
 						if tv.Score.TeacherScore != nil {

@@ -297,6 +297,9 @@ type QuestionImport struct {
 	MaxPoints   int        `json:"max_points"`
 }
 
+// NoAnswerFeedback is the stored marker for final grading of an empty conversation.
+const NoAnswerFeedback = "No answer provided."
+
 // ThreadView combines thread data with question and messages for display.
 type ThreadView struct {
 	Thread   QuestionThread

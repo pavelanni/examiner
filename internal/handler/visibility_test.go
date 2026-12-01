@@ -99,10 +99,7 @@ func review(t *testing.T, env *answerEnv) {
 	if err := env.store.FinalizeGrade(env.sessID, 80, 1); err != nil {
 		t.Fatal(err)
 	}
-	// handleFinalizeGrade does this next.
-	if err := env.store.UpdateSessionStatus(env.sessID, model.StatusReviewed); err != nil {
-		t.Fatal(err)
-	}
+
 }
 
 func TestResultsVisibility(t *testing.T) {
@@ -204,6 +201,10 @@ func TestLiveScoreLabelDropsAfterReview(t *testing.T) {
 	if body := env.get(t, page); !strings.Contains(body, liveScore) || !strings.Contains(body, "(preliminary)") {
 		t.Fatal("before review: want a labeled live score")
 	}
+	if rec := env.submit(); rec.Code != http.StatusSeeOther {
+		t.Fatalf("submit: HTTP %d", rec.Code)
+	}
+	runNextEvaluation(t, env.h)
 	review(t, env)
 	body := env.get(t, page)
 	if !strings.Contains(body, liveScore) {

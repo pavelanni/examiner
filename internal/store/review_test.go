@@ -63,7 +63,7 @@ func TestListSessionsForReview(t *testing.T) {
 
 	// All times are Moscow time; they are stored in UTC.
 	at := func(d, h, m, sec int) time.Time { return time.Date(2026, 11, d, h, m, sec, 0, msk).UTC() }
-	early := addReviewSession(t, s, model.StatusGraded, at(3, 0, 0, 0))      // first second of Nov 3
+	early := addReviewSession(t, s, model.StatusGraded, at(3, 0, 0, 0))     // first second of Nov 3
 	late := addReviewSession(t, s, model.StatusReviewed, at(3, 23, 59, 59)) // last second of Nov 3
 	night := addReviewSession(t, s, model.StatusGraded, at(3, 23, 30, 0))   // 20:30 UTC
 	next := addReviewSession(t, s, model.StatusGraded, at(4, 0, 0, 0))      // first second of Nov 4
@@ -130,7 +130,7 @@ func TestListSessionsForReviewGrades(t *testing.T) {
 	now := time.Now().UTC()
 	noGrade := addReviewSession(t, s, model.StatusGraded, now.Add(-2*time.Hour))
 	llmOnly := addReviewSession(t, s, model.StatusGraded, now.Add(-time.Hour))
-	final := addReviewSession(t, s, model.StatusReviewed, now)
+	final := addReviewSession(t, s, model.StatusGraded, now)
 	if err := s.UpsertGrade(model.Grade{SessionID: llmOnly, LLMGrade: 70}); err != nil {
 		t.Fatal(err)
 	}
@@ -285,6 +285,9 @@ func TestListSessionsForReviewGradingFailedTopicsAndOther(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := s.UpsertGrade(model.Grade{SessionID: emptyTopicSess.ID, LLMGrade: 70}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateSessionStatus(emptyTopicSess.ID, model.StatusGraded); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.FinalizeGrade(emptyTopicSess.ID, 85, 1); err != nil {

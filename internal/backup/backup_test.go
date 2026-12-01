@@ -59,8 +59,8 @@ func seeded(t *testing.T, path string) *store.Store {
 	}
 	must(s.UpdateSessionStatus(sess, model.StatusSubmitted)) // sets submitted_at for the statement
 	must(s.UpsertGrade(model.Grade{SessionID: sess, LLMGrade: 60}))
+	must(s.UpdateSessionStatus(sess, model.StatusGraded))
 	must(s.FinalizeGrade(sess, 70, admin))
-	must(s.UpdateSessionStatus(sess, model.StatusReviewed))
 	if _, err := s.CreateSession(bp, student, qs[:1]); err != nil { // one in progress
 		t.Fatal(err)
 	}

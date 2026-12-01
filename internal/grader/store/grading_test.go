@@ -1,7 +1,12 @@
 package store_test
 
 import (
+	"errors"
+	"path/filepath"
+	"reflect"
 	"testing"
+
+	"github.com/pavelanni/examiner/internal/grader/store"
 
 	"github.com/pavelanni/examiner/internal/model"
 )
@@ -70,7 +75,7 @@ func TestUpdateTeacherScore(t *testing.T) {
 	}
 	questionID := data.Questions[0].ID
 
-	err = s.UpdateTeacherScore(questionID, 8.5, "Good but missing detail")
+	err = s.UpdateTeacherScore("test-exam-1", sessionID, questionID, 8.5, "Good but missing detail")
 	if err != nil {
 		t.Fatalf("UpdateTeacherScore: %v", err)
 	}
@@ -112,7 +117,7 @@ func TestFinalizeGrade(t *testing.T) {
 	}
 	sessionID := students[0].SessionID
 
-	err = s.FinalizeGrade(sessionID, 85.0, "Good work overall", 1)
+	err = s.FinalizeGrade("test-exam-1", sessionID, 85.0, "Good work overall", 1)
 	if err != nil {
 		t.Fatalf("FinalizeGrade: %v", err)
 	}
@@ -132,5 +137,57 @@ func TestFinalizeGrade(t *testing.T) {
 	}
 	if data.Grade.TeacherComment != "Good work overall" {
 		t.Errorf("TeacherComment = %q", data.Grade.TeacherComment)
+	}
+}
+
+func TestConfirmedReviewRejectsAStaleEditor(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "grader.db")
+	s, err := store.New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	other, err := store.New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = other.Close() }()
+	export := sampleExport()
+	if err := s.ImportExam(export); err != nil {
+		t.Fatal(err)
+	}
+	students, err := s.ListStudentsForExam(export.ExamID)
+	if err != nil || len(students) != 1 {
+		t.Fatalf("imported students: %+v, %v", students, err)
+	}
+	id := students[0].SessionID
+	review, err := other.GetReviewData(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := review.Questions[0].ID
+	if err := s.UpdateTeacherScore(export.ExamID, id, q, 7.3, "saved"); err != nil {
+		t.Fatal(err)
+	}
+	teacher, err := s.CreateUser(model.User{Username: "reviewer", Role: model.UserRoleTeacher})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.FinalizeGrade(export.ExamID, id, 42.9, "confirmed", teacher); err != nil {
+		t.Fatal(err)
+	}
+	confirmed, err := s.GetReviewData(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := other.UpdateTeacherScore(export.ExamID, id, q, 4.5, "stale"); !errors.Is(err, store.ErrReviewClosed) {
+		t.Fatalf("late edit: %v", err)
+	}
+	if err := other.FinalizeGrade(export.ExamID, id, 22, "stale", teacher); !errors.Is(err, store.ErrReviewClosed) {
+		t.Fatalf("late confirmation: %v", err)
+	}
+	after, err := other.GetReviewData(id)
+	if err != nil || !reflect.DeepEqual(after, confirmed) {
+		t.Fatalf("stale tab changed the confirmed review: %+v, %v", after, err)
 	}
 }
