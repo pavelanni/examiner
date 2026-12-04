@@ -302,3 +302,89 @@ func TestInterruptedDispatchedRetryClearsItsSchedule(t *testing.T) {
 		t.Fatalf("restarted scheduled dispatch: %+v", next)
 	}
 }
+
+func TestUpgradeDisambiguatesOldDueRetries(t *testing.T) {
+	for _, tc := range []struct {
+		name                             string
+		legacy, futureWait, liveDeadline bool
+		attempts                         int
+		wantFresh                        bool
+	}{
+		{"old due retry with two sends", true, false, false, 2, true},
+		{"old due retry with a live deadline", true, false, true, 2, false},
+		{"old first scheduled retry", true, false, false, 1, false},
+		{"old future provider wait", true, true, false, 2, false},
+		{"current due retry", false, false, false, 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "exam.db")
+			s := openEvaluationStore(t, path)
+			bp, qs := sessionEnv(t, s)
+			id, err := s.CreateSession(bp, 1, qs[:1])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.QueueSubmission(id); err != nil {
+				t.Fatal(err)
+			}
+			old := claimJob(t, s)
+			deadline, ready := int64(2), int64(1)
+			if tc.liveDeadline {
+				deadline = time.Now().Add(time.Hour).UnixMilli()
+			}
+			if tc.futureWait {
+				ready = time.Now().Add(time.Hour).UnixMilli()
+			}
+			if _, err := s.db.Exec(`UPDATE evaluation_jobs SET attempts=?,ready_at=?,retry_deadline=?,claimed_at=NULL WHERE id=?`,
+				tc.attempts, ready, deadline, old.ID); err != nil {
+				t.Fatal(err)
+			}
+			if tc.legacy {
+				if _, err := s.db.Exec(`ALTER TABLE evaluation_jobs DROP COLUMN legacy_due_retry`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			s = openEvaluationStore(t, path)
+			if _, err := s.RecoverInterruptedSessions(); err != nil {
+				t.Fatal(err)
+			}
+			if tc.futureWait {
+				if j, err := s.ClaimEvaluation(false); err != nil || j != nil {
+					t.Fatalf("provider delay lost: %+v, %v", j, err)
+				}
+				if _, err := s.db.Exec(`UPDATE evaluation_jobs SET ready_at=1 WHERE id=?`, old.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			next := claimJob(t, s)
+			want := deadline
+			if tc.wantFresh {
+				want = 0
+			}
+			if next.ID != old.ID || next.Attempts != tc.attempts || next.RetryDeadline != want {
+				t.Fatalf("upgraded claim: %+v, want deadline %d and %d spent", next, want, tc.attempts)
+			}
+			if !tc.wantFresh {
+				return
+			}
+			// Once a new attempt runs, later ordinary scheduled retries use
+			// their own deadline, including after reopening the database.
+			if err := s.ReserveGradeAttempt(t.Context(), next, time.Now().Add(time.Minute)); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.FailGrading(next, "HTTP 503", 1, 3); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			s = openEvaluationStore(t, path)
+			if later := claimJob(t, s); later.RetryDeadline != 3 || later.Attempts != next.Attempts+1 {
+				t.Fatalf("migration reset a new scheduled retry: %+v", later)
+			}
+		})
+	}
+}

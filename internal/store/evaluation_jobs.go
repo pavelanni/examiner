@@ -127,17 +127,19 @@ func (s *Store) ClaimEvaluation(feedbackOnly bool) (*EvaluationJob, error) {
 	}
 	defer func() { _ = tx.Rollback() }()
 	var job EvaluationJob
+	now := time.Now().UnixMilli()
 	// A non-NULL claim is eligible only after lease expiry. Reclaim it with
 	// a fresh deadline for the remaining attempts. Scheduled retries retain theirs.
 	query := `SELECT j.id,t.session_id,t.id,j.kind='feedback',j.generation+1,j.attempts,
-		CASE WHEN j.claimed_at IS NULL THEN j.retry_deadline ELSE 0 END FROM evaluation_jobs j
+		CASE WHEN j.claimed_at IS NOT NULL OR (j.legacy_due_retry=1 AND j.retry_deadline<=?)
+		     THEN 0 ELSE j.retry_deadline END FROM evaluation_jobs j
 		JOIN question_threads t ON t.id=j.thread_id JOIN exam_sessions s ON s.id=t.session_id
 		WHERE j.state='pending' AND j.ready_at<=? AND (j.claimed_at IS NULL OR ` + expiredClaim + `)
 		AND ((j.kind='grade' AND s.status IN ('submitted','grading')) OR (j.kind='feedback' AND s.status='in_progress'))`
 	if feedbackOnly {
 		query += ` AND j.kind='feedback'`
 	}
-	err = tx.QueryRow(query+` ORDER BY j.kind,j.id LIMIT 1`, time.Now().UnixMilli(), int64(EvaluationLease/time.Second)).Scan(
+	err = tx.QueryRow(query+` ORDER BY j.kind,j.id LIMIT 1`, now, now, int64(EvaluationLease/time.Second)).Scan(
 		&job.ID, &job.SessionID, &job.ThreadID, &job.Feedback, &job.Generation, &job.Attempts, &job.RetryDeadline)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -167,7 +169,7 @@ func (s *Store) ReserveGradeAttempt(ctx context.Context, job EvaluationJob, dead
 		return err
 	}
 	// The scheduled wait ends at dispatch. Only FailGrading sets another ready_at.
-	res, err := s.db.ExecContext(ctx, `UPDATE evaluation_jobs SET attempts=attempts+1,ready_at=0,retry_deadline=?
+	res, err := s.db.ExecContext(ctx, `UPDATE evaluation_jobs SET attempts=attempts+1,ready_at=0,legacy_due_retry=0,retry_deadline=?
 		WHERE `+activeClaim+` AND kind='grade' AND attempts=?`, deadline.UnixMilli(), job.ID, job.Generation, job.Attempts)
 	if err != nil {
 		return err
@@ -255,7 +257,7 @@ func (s *Store) FinishGrading(job EvaluationJob, score model.QuestionScore) erro
 func (s *Store) FailGrading(job EvaluationJob, reason string, retryAt, deadline int64) error {
 	return s.finishEvaluation(job, func(tx *sql.Tx) error {
 		if retryAt != 0 {
-			_, err := tx.Exec(`UPDATE evaluation_jobs SET last_error=?, claimed_at=NULL,ready_at=?,retry_deadline=? WHERE id=?`,
+			_, err := tx.Exec(`UPDATE evaluation_jobs SET last_error=?, claimed_at=NULL,ready_at=?,legacy_due_retry=0,retry_deadline=? WHERE id=?`,
 				reason, retryAt, deadline, job.ID)
 			return err
 		}

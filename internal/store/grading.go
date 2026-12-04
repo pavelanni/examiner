@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"time"
 
 	"github.com/pavelanni/examiner/internal/model"
 )
@@ -26,6 +27,18 @@ func (s *Store) migrateEvaluationJobs() error {
 		if _, err := tx.Exec("ALTER TABLE evaluation_jobs ADD COLUMN " + column); err != nil && !isAlterDuplicate(err) {
 			return err
 		}
+	}
+	// Old workers kept ready_at even after sending a retry. Mark only old
+	// pending rows that could already have sent it. Future waits and the
+	// first scheduled retry are unambiguous. New rows default to unmarked.
+	if _, err := tx.Exec(`ALTER TABLE evaluation_jobs ADD COLUMN legacy_due_retry INTEGER NOT NULL DEFAULT 0`); err == nil {
+		if _, err := tx.Exec(`UPDATE evaluation_jobs SET legacy_due_retry=1
+			WHERE kind='grade' AND state='pending' AND claimed_at IS NULL AND score IS NULL
+			AND attempts>=2 AND ready_at>0 AND ready_at<=? AND retry_deadline>0`, time.Now().UnixMilli()); err != nil {
+			return err
+		}
+	} else if !isAlterDuplicate(err) {
+		return err
 	}
 	_, err = tx.Exec(`
 		UPDATE evaluation_jobs SET state='graded',claimed_at=NULL WHERE score IS NOT NULL AND state='pending';

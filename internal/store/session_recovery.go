@@ -18,8 +18,8 @@ func (s *Store) RecoverInterruptedSessions() (int64, error) {
 		return 0, err
 	}
 	// A spent dispatch has no pending schedule. This also recovers first
-	// dispatches released by older versions. An old nonzero ready_at cannot
-	// distinguish a dispatched retry from an unspent one; preserve its deadline.
+	// dispatches released by older versions. ClaimEvaluation handles ambiguous
+	// due retries tagged when upgrading the database.
 	if _, err := tx.Exec(`UPDATE evaluation_jobs SET retry_deadline=0 WHERE kind='grade' AND state='pending'
 		AND claimed_at IS NULL AND attempts>0 AND ready_at=0 AND retry_deadline<>0`); err != nil {
 		return 0, err

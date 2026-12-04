@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/pavelanni/examiner/internal/userutil"
 )
 
 func TestPrepFiles(t *testing.T) {
@@ -84,5 +86,27 @@ func TestPrepFiles(t *testing.T) {
 	}
 	if err := prep(); err == nil || !bytes.Equal(beforeDB, read(db)) || !bytes.Equal(beforeCreds, read(creds)) {
 		t.Fatalf("existing pair after repeated preparation: %v", err)
+	}
+}
+
+func TestPrepRejectsPublicCredentialsBeforeWriting(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix mode bits")
+	}
+	file, err := os.CreateTemp(t.TempDir(), "credentials-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	if err := file.Chmod(0o644); err != nil {
+		t.Fatal(err)
+	}
+	err = writePrepCredentials(file, []userutil.Credential{{Username: "test", Password: "fixture"}})
+	if err == nil || !strings.Contains(err.Error(), "0644") {
+		t.Fatalf("public file: %v", err)
+	}
+	info, err := file.Stat()
+	if err != nil || info.Size() != 0 {
+		t.Fatalf("credential bytes written before permission check: %v, %v", info, err)
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -850,7 +851,7 @@ func runPrep(cmd *cobra.Command, _ []string) error {
 		Password:    adminPassword,
 	}
 	allCreds := append([]userutil.Credential{adminCred}, studentCreds...)
-	if err := userutil.WriteCredentialsCSV(credsFile, allCreds); err != nil {
+	if err := writePrepCredentials(credsFile, allCreds); err != nil {
 		return fmt.Errorf("write credentials CSV: %w", err)
 	}
 	if err := credsFile.Close(); err != nil {
@@ -878,6 +879,20 @@ func runPrep(cmd *cobra.Command, _ []string) error {
 	fmt.Printf("Credentials: %s\n", credsPath)
 
 	return nil
+}
+
+// Some Unix filesystems synthesize permissions from their mount settings.
+func writePrepCredentials(file *os.File, creds []userutil.Credential) error {
+	if runtime.GOOS != "windows" {
+		info, err := file.Stat()
+		if err != nil {
+			return err
+		}
+		if mode := info.Mode().Perm(); mode&^0o600 != 0 {
+			return fmt.Errorf("credentials file has permissions %04o: choose an output directory that supports private files (0600)", mode)
+		}
+	}
+	return userutil.WriteCredentialsCSV(file, creds)
 }
 
 func seedAdmin(db *store.Store, password string) error {
