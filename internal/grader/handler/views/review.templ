@@ -103,7 +103,7 @@ templ ReviewPage(data store.ReviewData) {
 						id="final-grade-input"
 						type="number"
 						name="final_grade"
-						step="0.5"
+						step="0.1"
 						min="0"
 						max="100"
 						if adjusted, ok := adjustedGrade(data); ok {
@@ -160,12 +160,12 @@ templ GradeSummaryOOB(data store.ReviewData) {
 	</div>
 	if adjusted, ok := adjustedGrade(data); ok {
 		<input id="final-grade-input" type="number" name="final_grade"
-			step="0.5" min="0" max="100"
+			step="0.1" min="0" max="100"
 			value={ fmt.Sprintf("%.1f", adjusted) }
 			hx-swap-oob="outerHTML"/>
 	} else {
 		<input id="final-grade-input" type="number" name="final_grade"
-			step="0.5" min="0" max="100"
+			step="0.1" min="0" max="100"
 			value={ fmt.Sprintf("%.1f", data.LLMGrade) }
 			hx-swap-oob="outerHTML"/>
 	}
@@ -176,8 +176,11 @@ templ ScoreForm(examID string, sessionID int64, q store.ReviewQuestion, successM
 	if successMsg != nil {
 		<p class="save-success">{ *successMsg }</p>
 	}
+	{{ action := fmt.Sprintf("/exam/%s/student/%d/score/%d", examID, sessionID, q.ID) }}
 	<form
-		hx-post={ fmt.Sprintf("/exam/%s/student/%d/score/%d", examID, sessionID, q.ID) }
+		method="POST"
+		action={ templ.SafeURL(action) }
+		hx-post={ action }
 		hx-target={ fmt.Sprintf("#score-form-%d", q.ID) }
 		hx-swap="innerHTML"
 	>
@@ -189,7 +192,7 @@ templ ScoreForm(examID string, sessionID int64, q store.ReviewQuestion, successM
 					<input
 						type="number"
 						name="teacher_score"
-						step="0.5"
+						step="0.1"
 						min="0"
 						max={ strconv.Itoa(q.MaxPoints) }
 						if q.TeacherScore != nil {
@@ -208,6 +211,7 @@ templ ScoreForm(examID string, sessionID int64, q store.ReviewQuestion, successM
 			</div>
 		</div>
 		<button type="submit" class="secondary">Save Score</button>
+		<span role="alert"></span>
 		<span class="htmx-indicator" aria-busy="true">Saving...</span>
 	</form>
 }

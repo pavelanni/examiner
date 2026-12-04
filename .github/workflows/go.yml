@@ -35,6 +35,15 @@ jobs:
           go install github.com/go-task/task/v3/cmd/task@v3.49.1
       - name: Test, vet and build
         run: task test vet build grader-build
+      - name: Browser review forms with and without JavaScript
+        env:
+          EXAMINER_BROWSER_TEST: "1"
+        run: |
+          python3 -m venv "$RUNNER_TEMP/review-browser"
+          export PATH="$RUNNER_TEMP/review-browser/bin:$PATH"
+          python3 -m pip install playwright==1.62.0
+          python3 -m playwright install --with-deps chromium
+          go test ./internal/handler -run '^TestBrowserReviewScores$' -count=1
       - name: Race detector
         run: go test -race ./...
       - name: Lint
@@ -49,3 +58,23 @@ jobs:
         run: |
           go build -o bin/examiner-windows-amd64.exe ./cmd/examiner/
           go build -o bin/grader-windows-amd64.exe ./cmd/grader/
+
+  windows-prep:
+    name: Exam preparation on Windows
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      GOFLAGS: -mod=readonly
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - name: Generate templates and test prep
+        shell: bash
+        run: |
+          templ_version=$(go list -m -f '{{.Version}}' github.com/a-h/templ)
+          go install "github.com/a-h/templ/cmd/templ@${templ_version}"
+          templ generate
+          go test -v ./cmd/examiner -run '^(TestPrepFiles|TestPrepWindows.*)$' -count=1

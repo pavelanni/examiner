@@ -149,7 +149,7 @@ func (h *Handler) showFeedback(w http.ResponseWriter, r *http.Request, code int)
 
 func (h *Handler) loadConversation(a *answerThread) error {
 	var err error
-	a.Question, err = h.store.GetQuestion(a.Thread.QuestionID)
+	a.Question, err = h.store.GetThreadQuestion(a.Thread.ID)
 	if err != nil {
 		return err
 	}

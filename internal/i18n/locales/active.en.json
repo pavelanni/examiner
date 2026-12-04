@@ -45,6 +45,7 @@
   {"id": "LLMSuggestedGrade", "other": "LLM suggested grade: {{.Grade}}%"},
   {"id": "FinalGrade", "other": "Final grade: {{.Grade}}%"},
   {"id": "LLMScore", "other": "LLM Score:"},
+  {"id": "NoAnswerFeedback", "other": "No answer provided."},
   {"id": "LLMFeedback", "other": "LLM Feedback:"},
   {"id": "TeacherScore", "other": "Teacher Score:"},
   {"id": "TeacherComment", "other": "Teacher Comment:"},

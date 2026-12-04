@@ -41,6 +41,9 @@ func resetFixture(t *testing.T, s *Store) (sessionID, threadID, teacherID int64)
 	if err := s.UpsertScore(model.QuestionScore{ThreadID: threadID, LLMScore: 7, LLMFeedback: "Saved grade"}); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.UpdateSessionStatus(sess.ID, model.StatusGraded); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.UpdateTeacherScore(threadID, 8, "Saved teacher comment"); err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +178,7 @@ func TestResetSessionAuthorizationAndReason(t *testing.T) {
 		t.Fatalf("long reason: %v", err)
 	}
 	sess, err := s.GetSession(id)
-	if err != nil || sess.Status != model.StatusInProgress || sess.ResetAt != nil {
+	if err != nil || sess.Status != model.StatusReviewed || sess.ResetAt != nil {
 		t.Fatalf("invalid reset changed session: %+v, %v", sess, err)
 	}
 	admin := createUser(t, s, "admin-actor", model.UserRoleAdmin)

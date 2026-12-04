@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"embed"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
@@ -8,6 +9,9 @@ import (
 	"github.com/pavelanni/examiner/internal/grader/store"
 	"github.com/pavelanni/examiner/internal/model"
 )
+
+//go:embed assets/*.min.js assets/*.min.css
+var staticFiles embed.FS
 
 // Handler holds dependencies for HTTP request handling.
 type Handler struct {
@@ -25,6 +29,8 @@ func (h *Handler) Routes() http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.Logger)
 	r.Use(middleware.Recoverer)
+
+	r.Get("/assets/{file}", http.FileServer(http.FS(staticFiles)).ServeHTTP)
 
 	// Public
 	r.Group(func(r chi.Router) {

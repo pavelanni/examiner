@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -379,10 +380,10 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		PromptVariant:     promptVariant,
 
 		ScoreVisibility: scoreVisibility,
-		BackupDir:  v.GetString("backup-dir"),
-		BackupName: "examiner-" + lang,
-		BackupKeep: v.GetInt("backup-keep"),
-		Location:   location,
+		BackupDir:       v.GetString("backup-dir"),
+		BackupName:      "examiner-" + lang,
+		BackupKeep:      v.GetInt("backup-keep"),
+		Location:        location,
 	}
 
 	h, err := handler.New(db, llmClient, examCfg)
@@ -687,7 +688,7 @@ func runPrep(cmd *cobra.Command, _ []string) error {
 	v := viperForCmd(cmd)
 
 	manifestPath := v.GetString("manifest")
-	outputDir := v.GetString("output-dir")
+	outputDir := filepath.Clean(v.GetString("output-dir"))
 
 	// Parse manifest YAML.
 	manifestData, err := os.ReadFile(manifestPath)
@@ -702,6 +703,9 @@ func runPrep(cmd *cobra.Command, _ []string) error {
 	// Validate manifest fields.
 	if manifest.ExamID == "" {
 		return fmt.Errorf("manifest: exam_id is required")
+	}
+	if !filepath.IsLocal(manifest.ExamID) || manifest.ExamID == "." || strings.ContainsAny(manifest.ExamID, `/\`) {
+		return fmt.Errorf("manifest: exam_id must be a file name")
 	}
 	if manifest.Subject == "" {
 		return fmt.Errorf("manifest: subject is required")
@@ -741,9 +745,25 @@ func runPrep(cmd *cobra.Command, _ []string) error {
 		rosterPath = filepath.Join(manifestDir, rosterPath)
 	}
 
-	// Create database.
 	dbPath := filepath.Join(outputDir, manifest.ExamID+".db")
-	db, err := store.New(dbPath)
+	credsPath := filepath.Join(outputDir, manifest.ExamID+"-creds.csv")
+	for _, path := range []string{dbPath, credsPath} {
+		if _, err := os.Lstat(path); err == nil {
+			return fmt.Errorf("output already exists: %s", path)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	// Build privately on the destination filesystem. Closing SQLite checkpoints
+	// the WAL before the database is made available to the examiner.
+	stage, err := os.MkdirTemp(outputDir, ".examiner-prep-")
+	if err != nil {
+		return fmt.Errorf("create preparation directory: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(stage) }()
+	stagedDB := filepath.Join(stage, "exam.db")
+	stagedCreds := filepath.Join(stage, "credentials.csv")
+	db, err := store.New(stagedDB)
 	if err != nil {
 		return fmt.Errorf("create database: %w", err)
 	}
@@ -819,8 +839,7 @@ func runPrep(cmd *cobra.Command, _ []string) error {
 	}
 
 	// Write credentials CSV (admin first, then students).
-	credsPath := filepath.Join(outputDir, manifest.ExamID+"-creds.csv")
-	credsFile, err := os.Create(credsPath)
+	credsFile, err := os.OpenFile(stagedCreds, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return fmt.Errorf("create credentials file: %w", err)
 	}
@@ -832,7 +851,7 @@ func runPrep(cmd *cobra.Command, _ []string) error {
 		Password:    adminPassword,
 	}
 	allCreds := append([]userutil.Credential{adminCred}, studentCreds...)
-	if err := userutil.WriteCredentialsCSV(credsFile, allCreds); err != nil {
+	if err := writePrepCredentials(credsFile, allCreds); err != nil {
 		return fmt.Errorf("write credentials CSV: %w", err)
 	}
 	if err := credsFile.Close(); err != nil {
@@ -840,6 +859,15 @@ func runPrep(cmd *cobra.Command, _ []string) error {
 	}
 	if err := db.Close(); err != nil {
 		return fmt.Errorf("close database: %w", err)
+	}
+
+	// Publish without replacement so simultaneous preparations cannot mix outputs.
+	// Publish the database last: a visible database has its matching credentials.
+	if err := publishPrepFile(stagedCreds, credsPath); err != nil {
+		return fmt.Errorf("publish credentials %s: %w", credsPath, err)
+	}
+	if err := publishPrepFile(stagedDB, dbPath); err != nil {
+		return errors.Join(fmt.Errorf("publish database %s: %w", dbPath, err), os.Remove(credsPath))
 	}
 
 	slog.Info("exam prepared",
@@ -851,6 +879,20 @@ func runPrep(cmd *cobra.Command, _ []string) error {
 	fmt.Printf("Credentials: %s\n", credsPath)
 
 	return nil
+}
+
+// Some Unix filesystems synthesize permissions from their mount settings.
+func writePrepCredentials(file *os.File, creds []userutil.Credential) error {
+	if runtime.GOOS != "windows" {
+		info, err := file.Stat()
+		if err != nil {
+			return err
+		}
+		if mode := info.Mode().Perm(); mode&^0o600 != 0 {
+			return fmt.Errorf("credentials file has permissions %04o: choose an output directory that supports private files (0600)", mode)
+		}
+	}
+	return userutil.WriteCredentialsCSV(file, creds)
 }
 
 func seedAdmin(db *store.Store, password string) error {

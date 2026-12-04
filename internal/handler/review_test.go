@@ -239,6 +239,9 @@ func (e *reviewTestEnv) addSession(studentID int64, status model.SessionStatus, 
 		e.t.Fatalf("UpsertGrade: %v", err)
 	}
 	if finalGrade != nil {
+		if err := e.store.UpdateSessionStatus(id, model.StatusGraded); err != nil {
+			e.t.Fatal(err)
+		}
 		if err := e.store.FinalizeGrade(id, *finalGrade, 99); err != nil {
 			e.t.Fatalf("FinalizeGrade: %v", err)
 		}

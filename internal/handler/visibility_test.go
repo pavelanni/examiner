@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/pavelanni/examiner/internal/model"
+	"github.com/pavelanni/examiner/internal/store"
 )
 
 func (e *answerEnv) get(t *testing.T, path string) string {
@@ -99,10 +100,7 @@ func review(t *testing.T, env *answerEnv) {
 	if err := env.store.FinalizeGrade(env.sessID, 80, 1); err != nil {
 		t.Fatal(err)
 	}
-	// handleFinalizeGrade does this next.
-	if err := env.store.UpdateSessionStatus(env.sessID, model.StatusReviewed); err != nil {
-		t.Fatal(err)
-	}
+
 }
 
 func TestResultsVisibility(t *testing.T) {
@@ -204,6 +202,10 @@ func TestLiveScoreLabelDropsAfterReview(t *testing.T) {
 	if body := env.get(t, page); !strings.Contains(body, liveScore) || !strings.Contains(body, "(preliminary)") {
 		t.Fatal("before review: want a labeled live score")
 	}
+	if rec := env.submit(); rec.Code != http.StatusSeeOther {
+		t.Fatalf("submit: HTTP %d", rec.Code)
+	}
+	runNextEvaluation(t, env.h)
 	review(t, env)
 	body := env.get(t, page)
 	if !strings.Contains(body, liveScore) {
@@ -211,5 +213,17 @@ func TestLiveScoreLabelDropsAfterReview(t *testing.T) {
 	}
 	if strings.Contains(body, "preliminary") {
 		t.Error("after review: label should be gone")
+	}
+	q, err := env.store.GetThreadQuestion(env.threadID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q.MaxPoints = 5
+	if err := env.store.InQuestionTx(t.Context(), func(tx *store.QuestionTx) error { return tx.Update(q) }); err != nil {
+		t.Fatal(err)
+	}
+	fragment := env.get(t, fmt.Sprintf("/exam/%d/answer/%d", env.sessID, env.threadID))
+	if !strings.Contains(fragment, liveScore) {
+		t.Errorf("reviewed feedback: want original score %q after bank edit", liveScore)
 	}
 }

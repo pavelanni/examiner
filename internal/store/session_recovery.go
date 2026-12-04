@@ -17,6 +17,13 @@ func (s *Store) RecoverInterruptedSessions() (int64, error) {
 	if _, err := tx.Exec(`UPDATE evaluation_jobs SET claimed_at=NULL,retry_deadline=0 WHERE state='pending' AND `+expiredClaim, int64(EvaluationLease/time.Second)); err != nil {
 		return 0, err
 	}
+	// A spent dispatch has no pending schedule. This also recovers first
+	// dispatches released by older versions. ClaimEvaluation handles ambiguous
+	// due retries tagged when upgrading the database.
+	if _, err := tx.Exec(`UPDATE evaluation_jobs SET retry_deadline=0 WHERE kind='grade' AND state='pending'
+		AND claimed_at IS NULL AND attempts>0 AND ready_at=0 AND retry_deadline<>0`); err != nil {
+		return 0, err
+	}
 	rows, err := tx.Query(`SELECT id FROM exam_sessions WHERE status IN ('submitted','grading')
 		AND NOT EXISTS(SELECT 1 FROM evaluation_jobs j JOIN question_threads t ON t.id=j.thread_id
 		WHERE t.session_id=exam_sessions.id AND j.kind='grade')`)

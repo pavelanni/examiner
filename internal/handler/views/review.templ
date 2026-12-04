@@ -105,7 +105,7 @@ templ ReviewPage(view model.SessionView, progress map[int64]model.GradingProgres
 				if tv.Score != nil && showGrades {
 					<div class="score-box">
 						<p><strong>{ t(ctx, "LLMScore") }</strong> { fmt.Sprintf("%.1f", tv.Score.LLMScore) } / { strconv.Itoa(tv.Question.MaxPoints) }</p>
-						<div><strong>{ t(ctx, "LLMFeedback") }</strong> <div class="markdown">@markdown(tv.Score.LLMFeedback)
+						<div><strong>{ t(ctx, "LLMFeedback") }</strong> <div class="markdown">@markdown(scoreFeedback(ctx, tv))
 </div></div>
 						if tv.Score.TeacherScore != nil {
 							<p><strong>{ t(ctx, "TeacherScore") }</strong> { fmt.Sprintf("%.1f", *tv.Score.TeacherScore) } / { strconv.Itoa(tv.Question.MaxPoints) }</p>
@@ -123,7 +123,7 @@ templ ReviewPage(view model.SessionView, progress map[int64]model.GradingProgres
 										<input
 											type="number"
 											name="teacher_score"
-											step="0.5"
+											step="0.1"
 											min="0"
 											max={ strconv.Itoa(tv.Question.MaxPoints) }
 											if tv.Score.TeacherScore != nil {
@@ -155,7 +155,7 @@ templ ReviewPage(view model.SessionView, progress map[int64]model.GradingProgres
 					<input
 						type="number"
 						name="final_grade"
-						step="0.5"
+						step="0.1"
 						min="0"
 						max="100"
 						if adjusted, ok := adjustedGrade(view); ok {

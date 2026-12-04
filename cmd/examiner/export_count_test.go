@@ -42,8 +42,21 @@ func TestExportQuestionCountIntegration(t *testing.T) {
 					}
 					ids = append(ids, id)
 				}
-				if _, err := s.CreateSession(bp, 7, ids); err != nil {
+				id, err := s.CreateSession(bp, 7, ids)
+				if err != nil {
 					t.Fatal(err)
+				}
+				if err := s.QueueSubmission(id); err != nil {
+					t.Fatal(err)
+				}
+				for range ids {
+					job, err := s.ClaimEvaluation(false)
+					if err != nil || job == nil {
+						t.Fatalf("claim: %+v, %v", job, err)
+					}
+					if err := s.FinishGrading(*job, model.QuestionScore{}); err != nil {
+						t.Fatal(err)
+					}
 				}
 				if scenario == "mixed attempts" {
 					if _, err := s.CreateSession(bp, 7, ids[:1]); err != nil {

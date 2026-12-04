@@ -324,7 +324,10 @@ func (s *Store) migrate() error {
 		return err
 	}
 
-	return s.enforceActiveQuestionIdentity()
+	if err := s.enforceActiveQuestionIdentity(); err != nil {
+		return err
+	}
+	return s.migrateQuestionSnapshots()
 }
 
 // isAlterDuplicate returns true if the error indicates the column already exists.
@@ -844,14 +847,13 @@ func (s *Store) GetScore(threadID int64) (*model.QuestionScore, error) {
 
 // UpdateTeacherScore updates the teacher's score and comment.
 func (s *Store) UpdateTeacherScore(threadID int64, score float64, comment string) error {
-	err := s.withMutableThread(threadID, func(tx *sql.Tx) error {
-		_, err := tx.Exec(
-			`UPDATE question_scores SET teacher_score = ?, teacher_comment = ? WHERE thread_id = ?`,
+	return s.withMutableAttempt(threadStatusQuery, threadID, true, func(tx *sql.Tx) error {
+		var updated int64
+		return tx.QueryRow(
+			`UPDATE question_scores SET teacher_score = ?, teacher_comment = ? WHERE thread_id = ? RETURNING id`,
 			score, comment, threadID,
-		)
-		return err
+		).Scan(&updated)
 	})
-	return err
 }
 
 // UpsertGrade inserts or updates the grade for a session.
@@ -888,12 +890,15 @@ func (s *Store) GetGrade(sessionID int64) (*model.Grade, error) {
 
 // FinalizeGrade sets the final grade after teacher review.
 func (s *Store) FinalizeGrade(sessionID int64, finalGrade float64, reviewerID int64) error {
-	now := time.Now()
-	err := s.withMutableSession(sessionID, func(tx *sql.Tx) error {
-		_, err := tx.Exec(
-			`UPDATE grades SET final_grade = ?, reviewed_by = ?, reviewed_at = ? WHERE session_id = ?`,
-			finalGrade, reviewerID, now, sessionID,
-		)
+	err := s.withMutableAttempt(sessionStatusQuery, sessionID, true, func(tx *sql.Tx) error {
+		var updated int64
+		if err := tx.QueryRow(
+			`UPDATE grades SET final_grade = ?, reviewed_by = ?, reviewed_at = ? WHERE session_id = ? RETURNING id`,
+			finalGrade, reviewerID, time.Now().UTC(), sessionID,
+		).Scan(&updated); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`UPDATE exam_sessions SET status = 'reviewed' WHERE id = ?`, sessionID)
 		return err
 	})
 	if err != nil {
@@ -923,7 +928,7 @@ func (s *Store) GetSessionView(sessionID int64) (*model.SessionView, error) {
 
 	var threadViews []model.ThreadView
 	for _, t := range threads {
-		q, err := s.GetQuestion(t.QuestionID)
+		q, err := s.GetThreadQuestion(t.ID)
 		if err != nil {
 			return nil, fmt.Errorf("load session question: %v", err)
 		}

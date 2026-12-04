@@ -73,3 +73,10 @@ func builderTitle(ctx context.Context, b TeacherBuilder) string {
 	}
 	return t(ctx, "QSetNewTitle")
 }
+
+func scoreFeedback(ctx context.Context, thread model.ThreadView) string {
+	if len(thread.Messages) == 0 && thread.Score.LLMFeedback == model.NoAnswerFeedback {
+		return t(ctx, "NoAnswerFeedback")
+	}
+	return thread.Score.LLMFeedback
+}

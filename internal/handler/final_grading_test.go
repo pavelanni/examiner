@@ -135,16 +135,19 @@ func TestFinalGradingRetriesAndStaffRecovery(t *testing.T) {
 	}
 }
 
-func TestFinalGradingRecoversExpiredLease(t *testing.T) {
+func TestFinalGradingRecoversInterruptedDispatch(t *testing.T) {
 	for _, scenario := range []struct {
 		name       string
 		restart    bool
+		released   bool
 		dispatches int
 		want       model.SessionStatus
 	}{
-		{"startup recovers a remaining dispatch", true, 1, model.StatusGraded},
-		{"polling recovers a remaining dispatch", false, 1, model.StatusGraded},
-		{"repeated crashes exhaust dispatches", true, 2, model.StatusGradingFailed},
+		{"startup recovers a remaining dispatch", true, false, 1, model.StatusGraded},
+		{"polling recovers a remaining dispatch", false, false, 1, model.StatusGraded},
+		{"graceful shutdown with one dispatch left", true, true, 1, model.StatusGraded},
+		{"repeated graceful shutdowns exhaust dispatches", true, true, 2, model.StatusGradingFailed},
+		{"repeated crashes exhaust dispatches", true, false, 2, model.StatusGradingFailed},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			var calls atomic.Int32
@@ -188,6 +191,15 @@ func TestFinalGradingRecoversExpiredLease(t *testing.T) {
 				if _, err := db.Exec(`UPDATE evaluation_jobs SET claimed_at=datetime('now','-1 minute'),retry_deadline=? WHERE id=?`,
 					time.Now().Add(-time.Second).UnixMilli(), job.ID); err != nil {
 					t.Fatal(err)
+				}
+				if scenario.released {
+					if err := env.h.store.ReleaseEvaluation(job); err != nil {
+						t.Fatal(err)
+					}
+					var deadline int64
+					if err := db.QueryRow(`SELECT retry_deadline FROM evaluation_jobs WHERE id=?`, job.ID).Scan(&deadline); err != nil || deadline != 0 {
+						t.Fatalf("deadline immediately after release: %d, %v", deadline, err)
+					}
 				}
 				if scenario.restart {
 					reopened, err := store.New(path)

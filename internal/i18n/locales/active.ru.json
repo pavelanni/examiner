@@ -45,6 +45,7 @@
   {"id": "LLMSuggestedGrade", "other": "Оценка LLM: {{.Grade}}%"},
   {"id": "FinalGrade", "other": "Итоговая оценка: {{.Grade}}%"},
   {"id": "LLMScore", "other": "Оценка LLM:"},
+  {"id": "NoAnswerFeedback", "other": "Ответ не предоставлен."},
   {"id": "LLMFeedback", "other": "Отзыв LLM:"},
   {"id": "TeacherScore", "other": "Оценка преподавателя:"},
   {"id": "TeacherComment", "other": "Комментарий преподавателя:"},
