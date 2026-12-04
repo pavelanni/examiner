@@ -171,6 +171,12 @@ func concurrentReviewFixture(t *testing.T) (first, other *store.Store, path, exa
 }
 
 func TestConcurrentReviewWrites(t *testing.T) {
+	t.Run("ordered", func(t *testing.T) { testConcurrentReviewWrites(t, sqlitetest.OrderedWrites) })
+	t.Run("overlapping", func(t *testing.T) { testConcurrentReviewWrites(t, sqlitetest.OverlappingWrites) })
+}
+
+func testConcurrentReviewWrites(t *testing.T, run sqlitetest.WriteSchedule) {
+	t.Helper()
 	s, other, path, examID, id, q := concurrentReviewFixture(t)
 	if err := s.UpdateTeacherScore(examID, id, q, 7.3, "saved"); err != nil {
 		t.Fatal(err)
@@ -183,7 +189,7 @@ func TestConcurrentReviewWrites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, second := sqlitetest.OrderedWrites(t, path,
+	first, second := run(t, path,
 		func(db *sql.DB) error {
 			return store.WithDBForTest(db).FinalizeGrade(examID, id, 42.9, "first", teacher)
 		},
@@ -212,6 +218,12 @@ func TestConcurrentReviewWrites(t *testing.T) {
 }
 
 func TestScoreRacingConfirmation(t *testing.T) {
+	t.Run("ordered", func(t *testing.T) { testScoreRacingConfirmation(t, sqlitetest.OrderedWrites) })
+	t.Run("overlapping", func(t *testing.T) { testScoreRacingConfirmation(t, sqlitetest.OverlappingWrites) })
+}
+
+func testScoreRacingConfirmation(t *testing.T, run sqlitetest.WriteSchedule) {
+	t.Helper()
 	for _, order := range []string{"edit first", "confirm first"} {
 		t.Run(order, func(t *testing.T) {
 			s, other, path, examID, id, q := concurrentReviewFixture(t)
@@ -226,12 +238,12 @@ func TestScoreRacingConfirmation(t *testing.T) {
 				return store.WithDBForTest(db).FinalizeGrade(examID, id, 42.9, "confirmed", reviewer)
 			}
 			if order == "edit first" {
-				editErr, confirmErr := sqlitetest.OrderedWrites(t, path, edit, confirm)
+				editErr, confirmErr := run(t, path, edit, confirm)
 				if editErr != nil || confirmErr != nil {
 					t.Fatalf("edit: %v, confirmation: %v", editErr, confirmErr)
 				}
 			} else {
-				confirmErr, editErr := sqlitetest.OrderedWrites(t, path, confirm, edit)
+				confirmErr, editErr := run(t, path, confirm, edit)
 				if confirmErr != nil || !errors.Is(editErr, store.ErrReviewClosed) {
 					t.Fatalf("confirmation: %v, edit: %v", confirmErr, editErr)
 				}

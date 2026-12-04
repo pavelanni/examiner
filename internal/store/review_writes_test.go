@@ -11,6 +11,12 @@ import (
 )
 
 func TestReviewWritesCommitOnce(t *testing.T) {
+	t.Run("ordered", func(t *testing.T) { testReviewWritesCommitOnce(t, sqlitetest.OrderedWrites) })
+	t.Run("overlapping", func(t *testing.T) { testReviewWritesCommitOnce(t, sqlitetest.OverlappingWrites) })
+}
+
+func testReviewWritesCommitOnce(t *testing.T, run sqlitetest.WriteSchedule) {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "review.db")
 	first := openEvaluationStore(t, path)
 	other := openEvaluationStore(t, path)
@@ -45,7 +51,7 @@ func TestReviewWritesCommitOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	winner, loser := sqlitetest.OrderedWrites(t, path,
+	winner, loser := run(t, path,
 		func(db *sql.DB) error { return (&Store{db: db}).FinalizeGrade(id, 41, 1) },
 		func(db *sql.DB) error { return (&Store{db: db}).FinalizeGrade(id, 76, 2) },
 	)
